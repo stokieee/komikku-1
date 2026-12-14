@@ -16,6 +16,14 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Restore Persistent Debug Keystore
+        run: |
+          mkdir -p ~/.android
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > ~/.android/debug.keystore
+          keytool -changealias -keystore ~/.android/debug.keystore -storepass "${{ secrets.KEYSTORE_PASSWORD }}" -alias "${{ secrets.KEY_ALIAS }}" -destalias androiddebugkey || true
+          keytool -storepasswd -keystore ~/.android/debug.keystore -storepass "${{ secrets.KEYSTORE_PASSWORD }}" -new android || true
+          keytool -keypasswd -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass "${{ secrets.KEY_PASSWORD }}" -new android || true
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
