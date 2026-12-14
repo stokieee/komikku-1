@@ -14,7 +14,7 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import java.io.InputStream
+import java.io.BufferedInputStream
 import java.util.zip.ZipInputStream
 
 object PdfExporter {
@@ -38,9 +38,6 @@ object PdfExporter {
         val skippedChapters: Int,
     )
 
-    /**
-     * Exports downloaded chapters from one or more books into [treeUri] (picked via OpenDocumentTree).
-     */
     suspend fun exportToDirectory(
         context: Context,
         treeUri: Uri,
@@ -52,10 +49,9 @@ object PdfExporter {
         val downloadProvider: DownloadProvider = Injekt.get()
         val sourceManager: SourceManager = Injekt.get()
 
-        val rootDir = UniFile.fromUri(context, treeUri)
+        val rootDir = UniFile.fromTreeUri(context, treeUri)
             ?: throw IllegalStateException("Unable to access selected destination folder")
 
-        // Collect all valid chapter files paired with their manga
         data class ResolvedChapter(
             val manga: Manga,
             val chapter: Chapter,
@@ -67,7 +63,6 @@ object PdfExporter {
 
         for (req in requests) {
             val source = sourceManager.getOrStub(req.manga.source)
-            // Sort chapters in reading order (ascending chapter number)
             val orderedChapters = req.chapters.sortedBy { it.chapterNumber }
             for (chapter in orderedChapters) {
                 val chapterFile = downloadProvider.findChapterDir(
@@ -120,7 +115,6 @@ object PdfExporter {
 
             ExportMode.SEPARATE_FILES -> {
                 if (requests.size == 1) {
-                    // Single book selected: create one PDF per chapter
                     val manga = requests.first().manga
                     val mangaFolder = rootDir.createDirectory(sanitizePdfName(manga.title)) ?: rootDir
                     resolved.forEachIndexed { idx, item ->
@@ -149,7 +143,6 @@ object PdfExporter {
                         }
                     }
                 } else {
-                    // Multiple books selected: create one merged PDF per book
                     val byManga = resolved.groupBy { it.manga.id }
                     var step = 0
                     for ((_, items) in byManga) {
@@ -204,43 +197,35 @@ object PdfExporter {
                 }
 
             for (imgFile in imageFiles) {
-                imgFile.openInputStream().use { stream ->
-                    if (drawStreamAsPage(document, stream, pageNum)) {
-                        pageNum++
-                    }
+                val bytes = imgFile.openInputStream().use { it.readBytes() }
+                if (drawBytesAsPage(document, bytes, pageNum)) {
+                    pageNum++
                 }
             }
-        } else if (chapterFile.name?.endsWith(".cbz", ignoreCase = true) == true) {
-            val entryNames = mutableListOf<String>()
+        } else {
+            // Read all image entries from the CBZ/ZIP archive in a single pass
+            val entries = mutableListOf<Pair<String, ByteArray>>()
             chapterFile.openInputStream().use { raw ->
-                ZipInputStream(raw).use { zip ->
+                ZipInputStream(BufferedInputStream(raw)).use { zip ->
                     var entry = zip.nextEntry
                     while (entry != null) {
-                        if (!entry.isDirectory && isImageFileName(entry.name)) {
-                            entryNames.add(entry.name)
+                        val entryName = entry.name
+                        if (!entry.isDirectory && isImageFileName(entryName)) {
+                            val bytes = zip.readBytes()
+                            if (bytes.isNotEmpty()) {
+                                entries.add(entryName to bytes)
+                            }
                         }
                         zip.closeEntry()
                         entry = zip.nextEntry
                     }
                 }
             }
-            entryNames.sortWith { a, b -> a.compareToCaseInsensitiveNaturalOrder(b) }
+            entries.sortWith { a, b -> a.first.compareToCaseInsensitiveNaturalOrder(b.first) }
 
-            for (targetName in entryNames) {
-                chapterFile.openInputStream().use { raw ->
-                    ZipInputStream(raw).use { zip ->
-                        var entry = zip.nextEntry
-                        while (entry != null) {
-                            if (entry.name == targetName) {
-                                if (drawStreamAsPage(document, zip, pageNum)) {
-                                    pageNum++
-                                }
-                                break
-                            }
-                            zip.closeEntry()
-                            entry = zip.nextEntry
-                        }
-                    }
+            for ((_, bytes) in entries) {
+                if (drawBytesAsPage(document, bytes, pageNum)) {
+                    pageNum++
                 }
             }
         }
@@ -248,12 +233,11 @@ object PdfExporter {
         return pageNum
     }
 
-    private fun drawStreamAsPage(
+    private fun drawBytesAsPage(
         document: PdfDocument,
-        stream: InputStream,
+        bytes: ByteArray,
         pageNumber: Int,
     ): Boolean {
-        val bytes = stream.readBytes()
         if (bytes.isEmpty()) return false
 
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -282,11 +266,15 @@ object PdfExporter {
 
     private fun isImageFileName(name: String?): Boolean {
         if (name == null) return false
-        val lower = name.lowercase()
+        val lower = name.substringAfterLast('/').lowercase()
+        if (lower.startsWith(".")) return false
         return lower.endsWith(".jpg") ||
             lower.endsWith(".jpeg") ||
             lower.endsWith(".png") ||
-            lower.endsWith(".webp")
+            lower.endsWith(".webp") ||
+            lower.endsWith(".gif") ||
+            lower.endsWith(".bmp") ||
+            lower.endsWith(".avif")
     }
 
     private fun sanitizePdfName(raw: String): String {
