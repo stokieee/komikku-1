@@ -14,8 +14,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -73,8 +75,11 @@ import mihon.feature.migration.config.MigrationConfigScreen
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.domain.category.model.Category
+import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
+import tachiyomi.domain.chapter.interactor.GetMergedChaptersByMangaId
 import tachiyomi.domain.library.model.LibraryGroup
 import tachiyomi.domain.library.model.LibraryManga
+import tachiyomi.domain.manga.interactor.GetMergedMangaById
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
@@ -119,6 +124,7 @@ data object LibraryTab : Tab {
         val state by screenModel.state.collectAsState()
 
         val snackbarHostState = remember { SnackbarHostState() }
+        var exportPdfMangas by remember { mutableStateOf<List<Manga>?>(null) }
 
         val onClickRefresh: (Category?) -> Boolean = { category ->
             // SY -->
@@ -204,7 +210,7 @@ data object LibraryTab : Tab {
                     onDownloadClicked = screenModel::performDownloadAction
                         .takeIf { state.selectedManga.fastAll { !it.isLocal() } },
                     onDeleteClicked = screenModel::openDeleteMangaDialog,
-                    onExportPdfClicked = screenModel::openExportPdfDialog,
+                    onExportPdfClicked = { exportPdfMangas = state.selectedManga },
                     onMigrateClicked = {
                         val selection = state
                             // KMK -->
@@ -351,6 +357,64 @@ data object LibraryTab : Tab {
             }
         }
 
+        val targetExportMangas = exportPdfMangas
+        if (targetExportMangas != null) {
+            val defaultName = if (targetExportMangas.size == 1) {
+                targetExportMangas.first().title
+            } else {
+                "Komikku_Library_Export"
+            }
+            PdfExportDialog(
+                defaultMergedName = defaultName,
+                isMultiBook = targetExportMangas.size > 1,
+                onDismissRequest = { exportPdfMangas = null },
+                onConfirm = { mode, mergedFileName, treeUri ->
+                    exportPdfMangas = null
+                    screenModel.clearSelection()
+                    scope.launch {
+                        context.toast("Exporting PDF...")
+                        try {
+                            val getChapters: GetChaptersByMangaId = Injekt.get()
+                            val getMergedChapters: GetMergedChaptersByMangaId = Injekt.get()
+                            val getMergedManga: GetMergedMangaById = Injekt.get()
+
+                            val requests = targetExportMangas.flatMap { manga ->
+                                if (manga.source == MERGED_SOURCE_ID) {
+                                    val subMangas = getMergedManga.await(manga.id)
+                                    val chapsByManga = getMergedChapters.await(manga.id, applyFilter = false)
+                                        .groupBy { it.mangaId }
+                                    subMangas.mapNotNull { sub ->
+                                        val chaps = chapsByManga[sub.id].orEmpty()
+                                        if (chaps.isEmpty()) null else PdfExporter.BookExportRequest(sub, chaps)
+                                    }
+                                } else {
+                                    val chaps = getChapters.await(manga.id, applyFilter = false)
+                                    if (chaps.isEmpty()) emptyList() else listOf(PdfExporter.BookExportRequest(manga, chaps))
+                                }
+                            }
+
+                            val result = PdfExporter.exportToDirectory(
+                                context = context,
+                                treeUri = treeUri,
+                                requests = requests,
+                                mode = mode,
+                                mergedFileName = mergedFileName,
+                            )
+                            val msg = buildString {
+                                append("Exported ${result.filesCreated} PDF(s) (${result.pagesExported} pages)")
+                                if (result.skippedChapters > 0) {
+                                    append(" • ${result.skippedChapters} not downloaded")
+                                }
+                            }
+                            context.toast(msg)
+                        } catch (e: Exception) {
+                            context.toast("PDF export failed: ${e.message}")
+                        }
+                    }
+                },
+            )
+        }
+
         val onDismissRequest = screenModel::closeDialog
         when (val dialog = state.dialog) {
             is LibraryScreenModel.Dialog.SettingsSheet -> run {
@@ -389,44 +453,6 @@ data object LibraryTab : Tab {
                     onConfirm = { deleteManga, deleteChapter ->
                         screenModel.removeMangas(dialog.manga, deleteManga, deleteChapter)
                         screenModel.clearSelection()
-                    },
-                )
-            }
-            is LibraryScreenModel.Dialog.ExportPdf -> {
-                val defaultName = if (dialog.manga.size == 1) {
-                    dialog.manga.first().title
-                } else {
-                    "Komikku_Library_Export"
-                }
-                PdfExportDialog(
-                    defaultMergedName = defaultName,
-                    isMultiBook = dialog.manga.size > 1,
-                    onDismissRequest = onDismissRequest,
-                    onConfirm = { mode, mergedFileName, treeUri ->
-                        onDismissRequest()
-                        screenModel.clearSelection()
-                        scope.launch {
-                            context.toast("Exporting PDF...")
-                            try {
-                                val requests = screenModel.buildPdfExportRequests(dialog.manga)
-                                val result = PdfExporter.exportToDirectory(
-                                    context = context,
-                                    treeUri = treeUri,
-                                    requests = requests,
-                                    mode = mode,
-                                    mergedFileName = mergedFileName,
-                                )
-                                val msg = buildString {
-                                    append("Exported ${result.filesCreated} PDF(s) (${result.pagesExported} pages)")
-                                    if (result.skippedChapters > 0) {
-                                        append(" • ${result.skippedChapters} not downloaded")
-                                    }
-                                }
-                                context.toast(msg)
-                            } catch (e: Exception) {
-                                context.toast("PDF export failed: ${e.message}")
-                            }
-                        }
                     },
                 )
             }
