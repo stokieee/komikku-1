@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +68,7 @@ import dev.chrisbanes.haze.hazeSource
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.browse.RelatedMangaTitle
+import eu.kanade.presentation.components.PdfExportDialog
 import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.manga.components.ChapterDownloadAction
 import eu.kanade.presentation.manga.components.ChapterHeader
@@ -99,7 +101,9 @@ import eu.kanade.tachiyomi.ui.manga.ChapterList
 import eu.kanade.tachiyomi.ui.manga.MangaScreenModel
 import eu.kanade.tachiyomi.ui.manga.MergedMangaData
 import eu.kanade.tachiyomi.ui.manga.PagePreviewState
+import eu.kanade.tachiyomi.util.storage.PdfExporter
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import eu.kanade.tachiyomi.util.system.toast
 import exh.metadata.MetadataUtil
 import exh.source.MERGED_SOURCE_ID
 import exh.source.getMainSource
@@ -110,6 +114,7 @@ import exh.ui.metadata.adapters.LanraragiDescription
 import exh.ui.metadata.adapters.MangaDexDescription
 import exh.ui.metadata.adapters.NHentaiDescription
 import exh.ui.metadata.adapters.PururinDescription
+import kotlinx.coroutines.launch
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.service.missingChaptersCount
 import tachiyomi.domain.library.service.LibraryPreferences
@@ -515,12 +520,15 @@ private fun MangaScreenSmallImpl(
                 chapters.filter { it.selected }
             }
             SharedMangaBottomActionMenu(
+                manga = state.manga,
+                mergedData = state.mergedData,
                 selected = selectedChapters,
                 onMultiBookmarkClicked = onMultiBookmarkClicked,
                 onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
                 onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
                 onDownloadChapter = onDownloadChapter,
                 onMultiDeleteClicked = onMultiDeleteClicked,
+                onClearSelection = { onAllChapterSelected(false) },
                 fillFraction = 1f,
             )
         },
@@ -970,12 +978,15 @@ private fun MangaScreenLargeImpl(
                     chapters.filter { it.selected }
                 }
                 SharedMangaBottomActionMenu(
+                    manga = state.manga,
+                    mergedData = state.mergedData,
                     selected = selectedChapters,
                     onMultiBookmarkClicked = onMultiBookmarkClicked,
                     onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
                     onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
                     onDownloadChapter = onDownloadChapter,
                     onMultiDeleteClicked = onMultiDeleteClicked,
+                    onClearSelection = { onAllChapterSelected(false) },
                     fillFraction = 0.5f,
                 )
             }
@@ -1243,15 +1254,67 @@ private fun MangaScreenLargeImpl(
 
 @Composable
 private fun SharedMangaBottomActionMenu(
+    manga: Manga,
+    mergedData: MergedMangaData?,
     selected: List<ChapterList.Item>,
     onMultiBookmarkClicked: (List<Chapter>, bookmarked: Boolean) -> Unit,
     onMultiMarkAsReadClicked: (List<Chapter>, markAsRead: Boolean) -> Unit,
     onMarkPreviousAsReadClicked: (Chapter) -> Unit,
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
+    onClearSelection: () -> Unit,
     fillFraction: Float,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showExportDialog by remember { mutableStateOf(false) }
+
+    if (showExportDialog) {
+        PdfExportDialog(
+            defaultMergedName = manga.title,
+            isMultiBook = false,
+            onDismissRequest = { showExportDialog = false },
+            onConfirm = { mode, mergedFileName, treeUri ->
+                showExportDialog = false
+                val selectedChapters = selected.fastMap { it.chapter }
+                onClearSelection()
+                scope.launch {
+                    context.toast("Exporting PDF...")
+                    try {
+                        val requests = if (manga.source == MERGED_SOURCE_ID && mergedData != null) {
+                            selectedChapters
+                                .groupBy { it.mangaId }
+                                .mapNotNull { (mId, chaps) ->
+                                    val subManga = mergedData.manga[mId] ?: return@mapNotNull null
+                                    PdfExporter.BookExportRequest(subManga, chaps)
+                                }
+                        } else {
+                            listOf(PdfExporter.BookExportRequest(manga, selectedChapters))
+                        }
+
+                        val result = PdfExporter.exportToDirectory(
+                            context = context,
+                            treeUri = treeUri,
+                            requests = requests,
+                            mode = mode,
+                            mergedFileName = mergedFileName,
+                        )
+                        val msg = buildString {
+                            append("Exported ${result.filesCreated} PDF(s) (${result.pagesExported} pages)")
+                            if (result.skippedChapters > 0) {
+                                append(" • ${result.skippedChapters} not downloaded")
+                            }
+                        }
+                        context.toast(msg)
+                    } catch (e: Exception) {
+                        context.toast("PDF export failed: ${e.message}")
+                    }
+                }
+            },
+        )
+    }
+
     MangaBottomActionMenu(
         visible = selected.isNotEmpty(),
         modifier = modifier.fillMaxWidth(fillFraction),
@@ -1277,6 +1340,11 @@ private fun SharedMangaBottomActionMenu(
         },
         onDeleteClicked = {
             onMultiDeleteClicked(selected.fastMap { it.chapter })
+        }.takeIf {
+            selected.fastAny { it.downloadState == Download.State.DOWNLOADED }
+        },
+        onExportPdfClicked = {
+            showExportDialog = true
         }.takeIf {
             selected.fastAny { it.downloadState == Download.State.DOWNLOADED }
         },
