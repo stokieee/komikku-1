@@ -30,6 +30,7 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import cafe.adriel.voyager.navigator.tab.LocalTabNavigator
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
+import eu.kanade.presentation.components.PdfExportDialog
 import eu.kanade.presentation.library.DeleteLibraryMangaDialog
 import eu.kanade.presentation.library.LibrarySettingsDialog
 import eu.kanade.presentation.library.ResetInfoMangaDialog
@@ -54,6 +55,7 @@ import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
+import eu.kanade.tachiyomi.util.storage.PdfExporter
 import eu.kanade.tachiyomi.util.system.toast
 import exh.favorites.FavoritesSyncStatus
 import exh.recs.RecommendsScreen
@@ -202,6 +204,7 @@ data object LibraryTab : Tab {
                     onDownloadClicked = screenModel::performDownloadAction
                         .takeIf { state.selectedManga.fastAll { !it.isLocal() } },
                     onDeleteClicked = screenModel::openDeleteMangaDialog,
+                    onExportPdfClicked = screenModel::openExportPdfDialog,
                     onMigrateClicked = {
                         val selection = state
                             // KMK -->
@@ -386,6 +389,44 @@ data object LibraryTab : Tab {
                     onConfirm = { deleteManga, deleteChapter ->
                         screenModel.removeMangas(dialog.manga, deleteManga, deleteChapter)
                         screenModel.clearSelection()
+                    },
+                )
+            }
+            is LibraryScreenModel.Dialog.ExportPdf -> {
+                val defaultName = if (dialog.manga.size == 1) {
+                    dialog.manga.first().title
+                } else {
+                    "Komikku_Library_Export"
+                }
+                PdfExportDialog(
+                    defaultMergedName = defaultName,
+                    isMultiBook = dialog.manga.size > 1,
+                    onDismissRequest = onDismissRequest,
+                    onConfirm = { mode, mergedFileName, treeUri ->
+                        onDismissRequest()
+                        screenModel.clearSelection()
+                        scope.launch {
+                            context.toast("Exporting PDF...")
+                            try {
+                                val requests = screenModel.buildPdfExportRequests(dialog.manga)
+                                val result = PdfExporter.exportToDirectory(
+                                    context = context,
+                                    treeUri = treeUri,
+                                    requests = requests,
+                                    mode = mode,
+                                    mergedFileName = mergedFileName,
+                                )
+                                val msg = buildString {
+                                    append("Exported ${result.filesCreated} PDF(s) (${result.pagesExported} pages)")
+                                    if (result.skippedChapters > 0) {
+                                        append(" • ${result.skippedChapters} not downloaded")
+                                    }
+                                }
+                                context.toast(msg)
+                            } catch (e: Exception) {
+                                context.toast("PDF export failed: ${e.message}")
+                            }
+                        }
                     },
                 )
             }
