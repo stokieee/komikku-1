@@ -6,12 +6,12 @@ import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.download.DownloadProvider
-import eu.kanade.tachiyomi.source.SourceManager
+import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import tachiyomi.core.common.util.lang.compareToCaseInsensitiveNaturalOrder
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.InputStream
@@ -52,7 +52,7 @@ object PdfExporter {
         val downloadProvider: DownloadProvider = Injekt.get()
         val sourceManager: SourceManager = Injekt.get()
 
-        val rootDir = UniFile.fromTreeUri(context, treeUri)
+        val rootDir = UniFile.fromUri(context, treeUri)
             ?: throw IllegalStateException("Unable to access selected destination folder")
 
         // Collect all valid chapter files paired with their manga
@@ -102,7 +102,7 @@ object PdfExporter {
                 try {
                     resolved.forEachIndexed { idx, item ->
                         onProgress(idx + 1, resolved.size, "${item.manga.title} - ${item.chapter.name}")
-                        pageIndex = appendChapterToPdf(context, document, item.file, pageIndex)
+                        pageIndex = appendChapterToPdf(document, item.file, pageIndex)
                     }
                     totalPages = pageIndex - 1
                     if (totalPages > 0) {
@@ -133,7 +133,7 @@ object PdfExporter {
                         val outFile = createUniquePdfFile(mangaFolder, sanitizePdfName(chapterTitle))
                         val document = PdfDocument()
                         try {
-                            val nextPage = appendChapterToPdf(context, document, item.file, 1)
+                            val nextPage = appendChapterToPdf(document, item.file, 1)
                             val written = nextPage - 1
                             if (written > 0) {
                                 outFile.openOutputStream().use { out ->
@@ -161,7 +161,7 @@ object PdfExporter {
                             for (item in items) {
                                 step++
                                 onProgress(step, resolved.size, "${manga.title} - ${item.chapter.name}")
-                                pageIndex = appendChapterToPdf(context, document, item.file, pageIndex)
+                                pageIndex = appendChapterToPdf(document, item.file, pageIndex)
                             }
                             val written = pageIndex - 1
                             if (written > 0) {
@@ -189,7 +189,6 @@ object PdfExporter {
     }
 
     private fun appendChapterToPdf(
-        context: Context,
         document: PdfDocument,
         chapterFile: UniFile,
         startPageNumber: Int,
@@ -212,7 +211,6 @@ object PdfExporter {
                 }
             }
         } else if (chapterFile.name?.endsWith(".cbz", ignoreCase = true) == true) {
-            // Read image entries from CBZ (ZIP) in natural filename order
             val entryNames = mutableListOf<String>()
             chapterFile.openInputStream().use { raw ->
                 ZipInputStream(raw).use { zip ->
@@ -258,7 +256,6 @@ object PdfExporter {
         val bytes = stream.readBytes()
         if (bytes.isEmpty()) return false
 
-        // Decode bounds first to cap extreme vertical webtoon strips safely within Android Canvas limits
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
         if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return false
