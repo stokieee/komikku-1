@@ -49,7 +49,7 @@ object PdfExporter {
         val downloadProvider: DownloadProvider = Injekt.get()
         val sourceManager: SourceManager = Injekt.get()
 
-        val rootDir = UniFile.fromTreeUri(context, treeUri)
+        val rootDir = UniFile.fromUri(context, treeUri)
             ?: throw IllegalStateException("Unable to access selected destination folder")
 
         data class ResolvedChapter(
@@ -203,7 +203,6 @@ object PdfExporter {
                 }
             }
         } else {
-            // Read all image entries from the CBZ/ZIP archive in a single pass
             val entries = mutableListOf<Pair<String, ByteArray>>()
             chapterFile.openInputStream().use { raw ->
                 ZipInputStream(BufferedInputStream(raw)).use { zip ->
