@@ -412,6 +412,17 @@ private fun UpdatesUiItem(
                         Text(
                             text = readProgress,
                             maxLines = 1,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalContentColor.current.copy(alpha = DISABLED_ALPHA),
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!update.scanlator.isNullOrBlank()) {
+                        DotSeparatorText()
+                        Text(
+                            text = update.scanlator!!,
+                            maxLines = 1,
+                            style = MaterialTheme.typography.bodySmall,
                             color = LocalContentColor.current.copy(alpha = DISABLED_ALPHA),
                             overflow = TextOverflow.Ellipsis,
                         )
