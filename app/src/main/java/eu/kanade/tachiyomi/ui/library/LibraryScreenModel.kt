@@ -36,6 +36,7 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.online.all.MergedSource
 import eu.kanade.tachiyomi.util.chapter.getNextUnread
 import eu.kanade.tachiyomi.util.removeCovers
+import eu.kanade.tachiyomi.util.storage.PdfExporter
 import eu.kanade.tachiyomi.util.system.toast
 import exh.favorites.FavoritesSyncHelper
 import exh.log.xLogE
@@ -844,7 +845,7 @@ class LibraryScreenModel(
      *
      * @return map of track id with the filter value
      */
-    private fun getTrackingFiltersFlow(): Flow<Map<Long, TriState>> {
+    private fun getTrackingFiltersFlow(): Flow> {
         return trackerManager.loggedInTrackersFlow().flatMapLatest { loggedInTrackers ->
             if (loggedInTrackers.isEmpty()) {
                 flowOf(emptyMap())
@@ -878,6 +879,23 @@ class LibraryScreenModel(
             getChaptersByMangaId.await(manga.id, applyFilter = true)
         }.getNextUnread(manga, downloadManager, mergedManga)
         // SY <--
+    }
+
+    suspend fun buildPdfExportRequests(mangas: List<Manga>): List<PdfExporter.BookExportRequest> {
+        return mangas.flatMap { manga ->
+            if (manga.source == MERGED_SOURCE_ID) {
+                val mergedMangas = getMergedMangaById.await(manga.id)
+                val chaptersByManga = getMergedChaptersByMangaId.await(manga.id, applyFilter = false)
+                    .groupBy { it.mangaId }
+                mergedMangas.mapNotNull { subManga ->
+                    val chaps = chaptersByManga[subManga.id].orEmpty()
+                    if (chaps.isEmpty()) null else PdfExporter.BookExportRequest(subManga, chaps)
+                }
+            } else {
+                val chaps = getChaptersByMangaId.await(manga.id, applyFilter = false)
+                if (chaps.isEmpty()) emptyList() else listOf(PdfExporter.BookExportRequest(manga, chaps))
+            }
+        }
     }
 
     /**
@@ -1516,6 +1534,10 @@ class LibraryScreenModel(
         mutableState.update { it.copy(dialog = Dialog.DeleteManga(state.value.selectedManga)) }
     }
 
+    fun openExportPdfDialog() {
+        mutableState.update { it.copy(dialog = Dialog.ExportPdf(state.value.selectedManga)) }
+    }
+
     // KMK -->
     fun openResetInfoMangaDialog() {
         val mangaList = state.value.selectedManga
@@ -1534,6 +1556,7 @@ class LibraryScreenModel(
             val initialSelection: ImmutableList<CheckboxState<Category>>,
         ) : Dialog
         data class DeleteManga(val manga: List<Manga>) : Dialog
+        data class ExportPdf(val manga: List<Manga>) : Dialog
         // KMK -->
         data class ResetInfoManga(val manga: List<Manga>) : Dialog
         // KMK <--
