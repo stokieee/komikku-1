@@ -15,8 +15,8 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import java.io.BufferedInputStream
-import java.util.zip.ZipInputStream
+import java.io.File
+import java.util.zip.ZipFile
 
 object PdfExporter {
 
@@ -209,7 +209,7 @@ object PdfExporter {
                 }
 
             if (imageFiles.isEmpty()) {
-                diagnostics.add("Dir '${chapterFile.name}' has ${allFiles.size} files (first: ${allFiles.firstOrNull()?.name})")
+                diagnostics.add("Dir '${chapterFile.name}' has ${allFiles.size} files")
             }
 
             for (imgFile in imageFiles) {
@@ -219,50 +219,49 @@ object PdfExporter {
                 }
             }
         } else {
-            val entries = mutableListOf<Pair<String, ByteArray>>()
-            var totalZipEntries = 0
-            var firstEntryName: String? = null
+            val tempCbz = File.createTempFile("komikku_pdf_", ".cbz", context.cacheDir)
+            try {
+                val rawStream = try {
+                    chapterFile.openInputStream()
+                } catch (_: Exception) {
+                    context.contentResolver.openInputStream(chapterFile.uri)
+                }
 
-            val rawStream = try {
-                chapterFile.openInputStream()
-            } catch (_: Exception) {
-                context.contentResolver.openInputStream(chapterFile.uri)
-            }
+                if (rawStream == null) {
+                    diagnostics.add("Cannot open stream for '${chapterFile.name}'")
+                    return pageNum
+                }
 
-            if (rawStream == null) {
-                diagnostics.add("Cannot open stream for '${chapterFile.name}'")
-                return pageNum
-            }
-
-            rawStream.use { raw ->
-                ZipInputStream(BufferedInputStream(raw)).use { zip ->
-                    var entry = zip.nextEntry
-                    while (entry != null) {
-                        totalZipEntries++
-                        if (firstEntryName == null) firstEntryName = entry.name
-                        val entryName = entry.name
-                        if (!entry.isDirectory && isImageFileName(entryName)) {
-                            val bytes = zip.readBytes()
-                            if (bytes.isNotEmpty()) {
-                                entries.add(entryName to bytes)
-                            }
-                        }
-                        zip.closeEntry()
-                        entry = zip.nextEntry
+                rawStream.use { input ->
+                    tempCbz.outputStream().use { output ->
+                        input.copyTo(output)
                     }
                 }
-            }
 
-            if (entries.isEmpty()) {
-                diagnostics.add("File '${chapterFile.name}' isDir=false zipEntries=$totalZipEntries first=$firstEntryName")
-            }
-
-            entries.sortWith { a, b -> a.first.compareToCaseInsensitiveNaturalOrder(b.first) }
-
-            for ((entryName, bytes) in entries) {
-                if (drawBytesAsPage(document, bytes, pageNum, entryName, diagnostics)) {
-                    pageNum++
+                if (tempCbz.length() == 0L) {
+                    diagnostics.add("Copied 0 bytes from '${chapterFile.name}'")
+                    return pageNum
                 }
+
+                ZipFile(tempCbz).use { zipFile ->
+                    val allEntries = zipFile.entries().toList()
+                    val imageEntries = allEntries
+                        .filter { !it.isDirectory && isImageFileName(it.name) }
+                        .sortedWith { a, b -> a.name.compareToCaseInsensitiveNaturalOrder(b.name) }
+
+                    if (imageEntries.isEmpty()) {
+                        diagnostics.add("CBZ '${chapterFile.name}' (${tempCbz.length()}B) entries=${allEntries.size} first=${allEntries.firstOrNull()?.name}")
+                    }
+
+                    for (entry in imageEntries) {
+                        val bytes = zipFile.getInputStream(entry).use { it.readBytes() }
+                        if (drawBytesAsPage(document, bytes, pageNum, entry.name, diagnostics)) {
+                            pageNum++
+                        }
+                    }
+                }
+            } finally {
+                tempCbz.delete()
             }
         }
 
@@ -292,7 +291,7 @@ object PdfExporter {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
         if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
-            diagnostics.add("Unsupported image format for $label (${bytes.size}B)")
+            diagnostics.add("Unsupported format for $label (${bytes.size}B)")
             return false
         }
 
