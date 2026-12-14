@@ -1305,6 +1305,9 @@ private fun SharedMangaBottomActionMenu(
                             if (result.skippedChapters > 0) {
                                 append(" • ${result.skippedChapters} not downloaded")
                             }
+                            if (result.pagesExported == 0 && result.debugInfo.isNotEmpty()) {
+                                append(" (${result.debugInfo})")
+                            }
                         }
                         context.toast(msg)
                     } catch (e: Exception) {
